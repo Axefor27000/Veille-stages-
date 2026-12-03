@@ -406,9 +406,16 @@ def parse_srp(content, src, agr):
     return list(out.values())
 
 
+def parsed_vide_ok(content):
+    """Vrai si la page Points De Vue dit elle-même qu'il n'y a aucun stage."""
+    return "there are no events found" in norm(BeautifulSoup(content, "html.parser").get_text(" "))
+
+
 def parse_pdv(content, src, agr):
     soup = BeautifulSoup(content, "html.parser")
     out = {}
+    if "there are no events found" in norm(soup.get_text(" ")):
+        return []  # le site indique explicitement qu'il n'y a aucun stage : ce n'est pas une erreur
     for tr in soup.find_all("tr"):
         txt = clean(tr.get_text(" "))
         if "€" not in txt:
@@ -865,7 +872,7 @@ def main():
                 for r in recs:
                     r["organiser"] = agr.get(r["agrement"], r["organiser"])
             cur = {r["key"]: r for r in recs}
-            if not cur:
+            if not cur and not (src["parser"] == "pdv" and len(recs) == 0 and parsed_vide_ok(content)):
                 raise RuntimeError("aucun stage lu (structure de la page changée ?)")
             if len(prev) >= 4 and len(cur) < 0.5 * len(prev):
                 raise RuntimeError(f"lecture suspecte : {len(cur)} stages au lieu de {len(prev)}")
