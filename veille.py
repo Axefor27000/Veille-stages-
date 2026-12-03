@@ -58,7 +58,7 @@ SOURCES = [
      "agrement": "R2102700010"},
     {"id": "actiroute", "label": "Actiroute",
      "url": "https://www.actiroute.com/stage-permis-a-points-eure-27/", "parser": "actiroute",
-     "agrement": "R1302700060", "browser": True},
+     "agrement": "R1302700060", "browser": True, "detail_number": True},
     # Mobilité Club : agrégateur lu comme un visiteur normal (vrai navigateur, robots.txt respecté).
     # « calibration » : on enregistre la page et ce qui est compris, sans toucher à l'historique ni
     # notifier, tant que la lecture n'a pas été vérifiée sur la vraie page.
@@ -508,6 +508,38 @@ def parse_actiroute(content, src, agr):
     return list(out.values())
 
 
+def enrichir_numeros(cur, prev, max_fetch=20):
+    """Actiroute n'affiche le numéro unique du stage (« Numéro de déclaration du stage : 26R13…») que
+    sur la fiche de chaque stage. On le lit une seule fois par stage (à sa création), puis on le
+    reprend de l'état précédent. Un échec n'est pas bloquant : le stage est retenté au passage suivant."""
+    n = 0
+    for key, r in cur.items():
+        if r.get("number"):
+            continue
+        old = prev.get(key)
+        if old and old.get("number"):
+            r["number"], r["serial"] = old["number"], old.get("serial")
+            continue
+        if n >= max_fetch:
+            break
+        n += 1
+        try:
+            try:
+                page = fetch(r["url"])
+            except Exception:  # noqa: BLE001  (site qui refuse le client simple : vrai navigateur)
+                page = fetch_browser(r["url"])
+            txt = clean(BeautifulSoup(page, "html.parser").get_text(" "))
+        except Exception as e:  # noqa: BLE001
+            print(f"n° introuvable pour {key} : {type(e).__name__}")
+            continue
+        m = (re.search(r"Num[ée]ro de d[ée]claration du stage\s*:?\s*(\d{2})R(\d{14,16})\b", txt, re.I)
+             or re.search(r"\b(\d{2})R(\d{14,16})\b", txt))
+        if m:
+            r["number"] = f"{m.group(1)}R{m.group(2)}"
+            r["serial"] = int(m.group(2)[10:] or 0)
+        time.sleep(1)
+
+
 def parse_axefor(content, src, agr):
     """Site d'Axéfor : un bloc par stage, qui commence par « Du jj/mm/aaaa au jj/mm/aaaa » et contient
     le prix, l'adresse (donc la ville), les places et le n° d'identification. On découpe le texte de la
@@ -837,6 +869,8 @@ def main():
                 raise RuntimeError("aucun stage lu (structure de la page changée ?)")
             if len(prev) >= 4 and len(cur) < 0.5 * len(prev):
                 raise RuntimeError(f"lecture suspecte : {len(cur)} stages au lieu de {len(prev)}")
+            if src.get("detail_number"):
+                enrichir_numeros(cur, prev)
         except Exception as e:  # noqa: BLE001
             err = str(e)
 
