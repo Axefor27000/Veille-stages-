@@ -328,9 +328,10 @@ def prix_min(m):
     return min(v for v in m["prix"].values() if v) if any(m["prix"].values()) else None
 
 
-def construire_analyse(tous, stages, today, fin, nb_semaines):
+def construire_analyse(tous, stages, today, fin, nb_semaines, tout=False):
     """Analyse de tout ce qui est programmé sur la période (balises e-mail autorisées uniquement)."""
-    h = ["<hr><h2>Analyse des %d semaines</h2>" % nb_semaines]
+    h = ["<hr><h2>Analyse de tout ce qui est programmé</h2>" if tout else
+         "<hr><h2>Analyse des %d semaines</h2>" % nb_semaines]
     own = [m for m in stages if m["own"]]
     conc = [m for m in stages if not m["own"]]
     pa = [prix_min(m) for m in own if prix_min(m)]
@@ -355,7 +356,7 @@ def construire_analyse(tous, stages, today, fin, nb_semaines):
         sem = [m for m in stages if lundi <= m["start"] <= dim and m["end"] >= today]
         a = sum(1 for m in sem if m["own"])
         c = len(sem) - a
-        if a == 0:
+        if a == 0 and c > 0:
             creux.append(f"{label_semaine(lundi)} ({c} concurrent{'s' if c > 1 else ''})")
         elif c >= 2 * a and c >= 3:
             pression.append(f"{label_semaine(lundi)} ({a} Axéfor contre {c})")
@@ -417,6 +418,12 @@ def construire_email(data, nb_semaines, demo, test, now):
     today = now.date()
     stages = [m for m in charger(data) if m["end"] >= today]
     lundi0 = today - timedelta(days=today.weekday())
+    if nb_semaines <= 0:  # 0 = tout ce qui est programmé, jusqu'au dernier stage connu
+        dern = max((m["start"] for m in stages), default=today)
+        nb_semaines = max(1, (dern - lundi0).days // 7 + 1)
+        tout = True
+    else:
+        tout = False
     semaines = [lundi0 + timedelta(weeks=i) for i in range(nb_semaines)]
     fin = semaines[-1] + timedelta(days=6)
     stages = [m for m in stages if m["start"] <= fin]
@@ -424,7 +431,7 @@ def construire_email(data, nb_semaines, demo, test, now):
     if test:
         h.append("<p><b>TEST</b> : première version du rapport, pour valider la mise en forme.</p>")
     h.append(f"<h2>Veille stages Eure</h2><p>Point du {jour(today)} {MOIS[today.month]} {today.year}, "
-             f"{nb_semaines} semaines à venir</p>")
+             f"{'tout ce qui est programmé, ' if tout else ''}{nb_semaines} semaines à venir</p>")
     cnt = defaultdict(int)
     for m in stages:
         cnt[m["organiser"]] += 1
@@ -450,9 +457,25 @@ def construire_email(data, nb_semaines, demo, test, now):
     h.append("<p>" + ("<br>".join(lignes) if lignes else "Aucun changement détecté.") + "</p>")
 
     h.append("<h3>Semaine par semaine</h3>")
+    vides = []
+
+    def fin_vides():
+        if len(vides) >= 2:
+            h.append(f"<hr><p><i>Aucun stage du {jc(vides[0])} au {jc(vides[-1] + timedelta(days=6))} "
+                     f"({len(vides)} semaines).</i></p>")
+        else:
+            for v in vides:
+                h.append("<hr>")
+                h.append(f"<h3>{esc(label_semaine(v))} : 0 stage (0 Axéfor, 0 concurrent)</h3><p>Aucun stage.</p>")
+        vides.clear()
+
     for lundi in semaines:
         dim = lundi + timedelta(days=6)
         sem = [m for m in stages if lundi <= m["start"] <= dim]
+        if not sem:
+            vides.append(lundi)
+            continue
+        fin_vides()
         n_ax = sum(1 for m in sem if m["own"])
         h.append("<hr>")
         h.append(f"<h3>{esc(label_semaine(lundi))} : {len(sem)} stage{'s' if len(sem) != 1 else ''} "
@@ -476,6 +499,7 @@ def construire_email(data, nb_semaines, demo, test, now):
             h.append(f"<p><b>{esc(label_jours(s_, e_))} = {len(g)} stage{'s' if len(g) != 1 else ''}</b><br>"
                      + "<br>".join(rows) + "</p>")
 
+    fin_vides()
     ecarts = [m for m in stages if len(set(m["prix"].values())) > 1]
     if ecarts:
         h.append("<hr><h3>Écarts de prix entre sites</h3><p>Un même stage vendu à des prix différents selon le support.<br>")
@@ -484,7 +508,7 @@ def construire_email(data, nb_semaines, demo, test, now):
             f"{MOIS_C[m['start'].month]} : {prix_supports(m['prix'], gras=False)} "
             f"(écart {max(m['prix'].values()) - min(m['prix'].values())} €)"
             for m in sorted(ecarts, key=lambda m: m["start"])) + "</p>")
-    h.append(construire_analyse(charger(data), stages, today, fin, nb_semaines))
+    h.append(construire_analyse(charger(data), stages, today, fin, nb_semaines, tout))
     h.append("<hr><p><i>Sources : stage-recuperation-points.com, sites d'Axéfor, de Points De Vue, d'Anper et d'Actiroute. "
              "Mobilité Club n'est pas encore suivi.</i></p>")
     return "\n".join(h)
