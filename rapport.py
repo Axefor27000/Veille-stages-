@@ -320,6 +320,98 @@ def construire_changements(data, depuis, now):
     return objet, corps
 
 
+def jc(d):
+    return f"{'1er' if d.day == 1 else d.day} {MOIS_C[d.month]}"
+
+
+def prix_min(m):
+    return min(v for v in m["prix"].values() if v) if any(m["prix"].values()) else None
+
+
+def construire_analyse(tous, stages, today, fin, nb_semaines):
+    """Analyse de tout ce qui est programmé sur la période (balises e-mail autorisées uniquement)."""
+    h = ["<hr><h2>Analyse des %d semaines</h2>" % nb_semaines]
+    own = [m for m in stages if m["own"]]
+    conc = [m for m in stages if not m["own"]]
+    pa = [prix_min(m) for m in own if prix_min(m)]
+    pc = [prix_min(m) for m in conc if prix_min(m)]
+    moy = lambda l: round(sum(l) / len(l)) if l else None
+    part = round(100 * len(own) / len(stages)) if stages else 0
+    h.append("<h3>Poids de chaque organisme</h3>")
+    h.append(f"<p>Axéfor : {len(own)} stage{'s' if len(own) != 1 else ''} sur {len(stages)} ({part} %). "
+             f"Prix moyen Axéfor : {moy(pa) or '?'} €, concurrents : {moy(pc) or '?'} €.</p>")
+    villes = defaultdict(lambda: [0, 0])
+    for m in stages:
+        villes[m["city"]][0 if m["own"] else 1] += 1
+    h.append("<p><b>Par ville</b> (Axéfor / concurrents)<br>" + "<br>".join(
+        f"{esc(v)} : {a} / {c}" + (" · <b>aucun stage Axéfor</b>" if a == 0 else "")
+        for v, (a, c) in sorted(villes.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))) + "</p>")
+
+    lundi0 = today - timedelta(days=today.weekday())
+    creux, pression = [], []
+    for i in range(nb_semaines):
+        lundi = lundi0 + timedelta(weeks=i)
+        dim = lundi + timedelta(days=6)
+        sem = [m for m in stages if lundi <= m["start"] <= dim and m["end"] >= today]
+        a = sum(1 for m in sem if m["own"])
+        c = len(sem) - a
+        if a == 0:
+            creux.append(f"{label_semaine(lundi)} ({c} concurrent{'s' if c > 1 else ''})")
+        elif c >= 2 * a and c >= 3:
+            pression.append(f"{label_semaine(lundi)} ({a} Axéfor contre {c})")
+    h.append("<h3>Semaines à surveiller</h3><p>")
+    h.append("<b>Sans aucun stage Axéfor</b> : " + ("<br>".join(esc(x) for x in creux) if creux else "aucune") + "<br>")
+    h.append("<b>Forte pression concurrente</b> (au moins 3 concurrents et 2 fois plus que nous) : "
+             + ("<br>".join(esc(x) for x in pression) if pression else "aucune") + "</p>")
+
+    # même jour, même ville : Axéfor face aux concurrents
+    lignes = []
+    for m in sorted(own, key=lambda m: m["start"]):
+        pm = prix_min(m)
+        rivaux = [r for r in conc if r["start"] == m["start"] and r["city"] == m["city"]]
+        for r in rivaux:
+            pr = prix_min(r)
+            ecart = f" (écart {pm - pr:+d} €)" if pm and pr else ""
+            lignes.append(f"{m['start'].day} {MOIS_C[m['start'].month]} · {esc(m['city'])} : Axéfor {pm} € "
+                          f"contre {emo(r['organiser'])} {esc(r['organiser'])} {pr} €{ecart}")
+    h.append("<h3>Face à face le même jour dans la même ville</h3><p>"
+             + ("<br>".join(lignes) if lignes else "Aucun.") + "</p>")
+
+    # prix Axéfor selon l'éloignement
+    prog = sorted((m for m in own if prix_min(m)), key=lambda m: m["start"])
+    if prog:
+        h.append("<h3>Prix Axéfor selon l'éloignement</h3><p>"
+                 + "<br>".join(f"{m['start'].day} {MOIS_C[m['start'].month]} (dans {(m['start'] - today).days} j) · "
+                               f"{esc(m['city'])} : {prix_min(m)} €"
+                               + (f" ({m['places']} places)" if m["places"] is not None else "") for m in prog)
+                 + "</p>")
+    bas = [m for m in own if m["places"] is not None and m["places"] <= 5]
+    cpl = [m for m in conc if m["statut"] in ("complet", "dernieres")]
+    h.append("<h3>Remplissage</h3><p>"
+             + ("<b>Axéfor, 5 places ou moins</b> : " + ", ".join(
+                 f"{m['start'].day} {MOIS_C[m['start'].month]} {esc(m['city'])} ({m['places']})" for m in bas)
+                if bas else "Aucun stage Axéfor presque plein.") + "<br>"
+             + ("<b>Concurrents complets ou dernières places</b> : " + ", ".join(
+                 f"{esc(m['organiser'])} {esc(m['city'])} {m['start'].day} {MOIS_C[m['start'].month]} ({STATUTS.get(m['statut'], m['statut'])})"
+                 for m in sorted(cpl, key=lambda m: m["start"]))
+                if cpl else "Aucun concurrent complet.") + "</p>")
+
+    # au-delà de la période
+    loin = defaultdict(list)
+    for m in tous:
+        if fin < m["start"] <= fin + timedelta(weeks=nb_semaines) and prix_min(m):
+            loin[m["organiser"]].append(m)
+    if loin:
+        h.append(f"<h3>Déjà publié pour les {nb_semaines} semaines suivantes</h3><p>" + "<br>".join(
+            f"{emo(o)} {esc(o)} : {len(l)} stage{'s' if len(l) > 1 else ''}, "
+            f"du {jc(l[0]['start'])} au {jc(l[-1]['start'])}, "
+            + (f"{min(prix_min(m) for m in l)} à {max(prix_min(m) for m in l)} €"
+             if min(prix_min(m) for m in l) != max(prix_min(m) for m in l) else f"{prix_min(l[0])} €")
+            for o, l in sorted(loin.items(), key=lambda kv: (kv[0] != "Axéfor", kv[0]))
+            for l in [sorted(l, key=lambda m: m["start"])]) + "</p>")
+    return "\n".join(h)
+
+
 def construire_email(data, nb_semaines, demo, test, now):
     """Même contenu, mais uniquement avec les balises acceptées par l'envoi d'e-mail."""
     today = now.date()
@@ -392,6 +484,7 @@ def construire_email(data, nb_semaines, demo, test, now):
             f"{MOIS_C[m['start'].month]} : {prix_supports(m['prix'], gras=False)} "
             f"(écart {max(m['prix'].values()) - min(m['prix'].values())} €)"
             for m in sorted(ecarts, key=lambda m: m["start"])) + "</p>")
+    h.append(construire_analyse(charger(data), stages, today, fin, nb_semaines))
     h.append("<hr><p><i>Sources : stage-recuperation-points.com, sites d'Axéfor, de Points De Vue, d'Anper et d'Actiroute. "
              "Mobilité Club n'est pas encore suivi.</i></p>")
     return "\n".join(h)
