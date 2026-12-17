@@ -60,9 +60,11 @@ SOURCES = [
     {"id": "actiroute", "label": "Actiroute",
      "url": "https://www.actiroute.com/stage-permis-a-points-eure-27/", "parser": "actiroute",
      "agrement": "R1302700060", "browser": True, "detail_number": True},
-    # stage4points.fr : coopérative de centres (tous organisateurs). Liste nationale, on ne garde que le 27.
+    # stage4points.fr : coopérative de centres (tous organisateurs). On lit la page du département : la
+    # liste nationale n'affiche que les 100 premiers stages. « rebase » : nouvel état initial sans alerte.
     {"id": "stage4points", "label": "stage4points.fr",
-     "url": "https://www.stage4points.fr/stage-recuperation-point.html", "parser": "s4p", "vide_ok": True},
+     "url": "https://www.stage4points.fr/stage-recuperation-point-departement-eure.html", "parser": "s4p",
+     "vide_ok": True, "rebase": "departement-27"},
     # points-retour.fr : page du département ; vide à la mise en place (« Aucun stage disponible »).
     {"id": "points-retour", "label": "points-retour.fr",
      "url": "https://points-retour.fr/stage-recuperation-points/normandie/eure", "parser": "retour",
@@ -744,14 +746,18 @@ def slug(s):
 
 def parse_s4p(content, src, agr):
     """stage4points.fr : la ville, la date et l'identifiant sont lus dans l'adresse de la fiche, le prix
-    et l'organisateur dans la carte du stage. Seules les villes de l'Eure (CITIES) sont gardées."""
+    et l'organisateur dans la carte du stage. Seules les communes de l'Eure sont gardées."""
     soup = BeautifulSoup(content, "html.parser")
     villes = {slug(c): c for c in CITIES}
-    out, lus = {}, 0
+    out, lus, dans_27 = {}, 0, {}
     for a in soup.find_all("a", href=S4P_URL):
         nom, jour_, mois, annee, sid = S4P_URL.search(a["href"]).groups()
         lus += 1
         city = villes.get(nom)
+        if not city:  # commune de l'Eure absente de la liste : on vérifie auprès de l'annuaire
+            if nom not in dans_27 and len(dans_27) < 15:
+                dans_27[nom] = commune_du_27(nom.replace("-", " "))
+            city = nom.replace("-", " ").title() if dans_27.get(nom) else None
         if not city or mois not in S4P_MOIS or "s4p:" + sid in out:
             continue
         carte, node = None, a
@@ -1035,6 +1041,8 @@ def main():
             continue
         s = state["sources"].setdefault(src["id"], {"stages": {}, "fail": 0, "alerted": False,
                                                     "baseline": False})
+        if src.get("rebase") and s.get("rebase") != src["rebase"]:
+            s["baseline"], s["rebase"], s["stages"] = False, src["rebase"], {}
         prev = s["stages"]
         content, err = None, None
         try:
