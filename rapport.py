@@ -539,7 +539,7 @@ def construire_email(data, nb_semaines, demo, test, now):
             rows = []
             for m in g:
                 st = STATUTS.get(m["statut"], "")
-                if m["places"] is not None and m["statut"] == "ouvert":
+                if m["places"] and m["statut"] not in ("complet", "clos"):
                     st = f"{m['places']} places restantes"
                 rows.append(f"{emo(m['organiser'])} <b>{esc(m['organiser'])}</b> · {esc(m['city'])} · "
                             f"{prix_supports(m['prix'])}" + (f" · {st}" if st else "")
