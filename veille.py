@@ -600,6 +600,28 @@ def enrichir_numeros(cur, prev, max_fetch=20):
         time.sleep(1)
 
 
+def lire_fiches_s4p(cur, prev, agr):
+    """Sur stage4points.fr, les places restantes et l'agrément sont sur la fiche de chaque stage (on ne
+    lit que celles de l'Eure). Si une fiche est illisible, on garde les valeurs du passage précédent."""
+    for key, r in cur.items():
+        old = prev.get(key) or {}
+        try:
+            txt = clean(BeautifulSoup(fetch(r["url"]), "html.parser").get_text(" "))
+        except Exception as e:  # noqa: BLE001
+            print(f"fiche illisible pour {key} : {type(e).__name__}")
+            txt = ""
+        mp = re.search(r"(\d+)\s*place\(?s?\)?\s+au moment", txt)
+        r["places"] = int(mp.group(1)) if mp else old.get("places", r["places"])
+        if r["places"] == 0:
+            r["status"] = "complet"
+        ag = re.search(r"\bR\s?(\d{2})\s?(\d{3})\s?(\d{4})\s?(\d)\b", txt)
+        code = "R" + "".join(ag.groups()) if ag else old.get("agrement")
+        if code:
+            r["agrement"], r["own"] = code, code == OWN_AGREMENT
+            r["organiser"] = agr.get(code, f"Inconnu ({code})")
+        time.sleep(1)
+
+
 def parse_axefor(content, src, agr):
     """Site d'Axéfor : un bloc par stage, qui commence par « Du jj/mm/aaaa au jj/mm/aaaa » et contient
     le prix, l'adresse (donc la ville), les places et le n° d'identification. On découpe le texte de la
@@ -997,6 +1019,8 @@ def main():
                 raise RuntimeError("aucun stage lu (structure de la page changée ?)")
             if len(prev) >= 4 and len(cur) < 0.5 * len(prev):
                 raise RuntimeError(f"lecture suspecte : {len(cur)} stages au lieu de {len(prev)}")
+            if src["parser"] == "s4p":
+                lire_fiches_s4p(cur, prev, agr)
             if src.get("detail_number"):
                 enrichir_numeros(cur, prev)
         except Exception as e:  # noqa: BLE001
