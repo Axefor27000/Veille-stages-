@@ -59,6 +59,9 @@ SOURCES = [
     {"id": "actiroute", "label": "Actiroute",
      "url": "https://www.actiroute.com/stage-permis-a-points-eure-27/", "parser": "actiroute",
      "agrement": "R1302700060", "browser": True, "detail_number": True},
+    # stage4points.fr (coopérative, stages Actiroute à ce jour) : même principe, copie de la liste d'abord.
+    {"id": "stage4points", "label": "stage4points.fr",
+     "url": "https://www.stage4points.fr/stage-recuperation-point.html", "snapshot_only": True},
     # Second site de vente de Points De Vue : pour l'instant on garde seulement une copie de la page,
     # le temps d'écrire sa lecture (aucun historique, aucune notification).
     {"id": "4pointsdeplus", "label": "4pointsdeplus.fr", "url": "https://4pointsdeplus.fr/stages",
