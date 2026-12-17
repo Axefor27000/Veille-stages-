@@ -416,6 +416,50 @@ def construire_analyse(tous, stages, today, fin, nb_semaines, tout=False):
     return "\n".join(h)
 
 
+def rubriques_en_vente(data, today):
+    """Mail quotidien : ce qui est en vente, site par site, avec l'organisateur de chaque stage."""
+    def lire(nom):
+        try:
+            with open(os.path.join(data, nom), encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+    sources, passages = lire("state.json").get("sources", {}), lire("last_run.json")
+    h = []
+    for sid in ("stage4points", "srp-eure"):
+        h.append(f"<hr><h3>Stages à vendre sur {SOURCES[sid]} (Eure)</h3>")
+        src = sources.get(sid, {})
+        if not src.get("baseline"):
+            h.append("<p><i>Pas encore de relevé réussi pour ce site.</i></p>")
+            continue
+        if passages.get(sid, {}).get("ok") is False:
+            h.append("<p><i>Dernière lecture en échec : liste du dernier relevé réussi.</i></p>")
+        stages = sorted((r for r in src.get("stages", {}).values()
+                         if r.get("start") and date.fromisoformat(r["start"]) >= today),
+                        key=lambda r: (r["start"], r["city"], r["organiser"]))
+        if not stages:
+            h.append("<p>Aucun stage à venir.</p>")
+            continue
+        cnt = defaultdict(int)
+        for r in stages:
+            cnt[r["organiser"]] += 1
+        h.append(f"<p>{len(stages)} stage{'s' if len(stages) > 1 else ''} · " + " · ".join(
+            f"{esc(o)} : {n}" for o, n in sorted(cnt.items(), key=lambda x: (-x[1], x[0]))) + "</p>")
+        lignes = []
+        for r in stages:
+            d = date.fromisoformat(r["start"])
+            if r.get("status") == "complet":
+                st = STATUTS["complet"]
+            elif r.get("places") is not None:
+                st = f"{r['places']} places restantes"
+            else:
+                st = STATUTS.get(r.get("status"), "")
+            lignes.append(f"{emo(r['organiser'])} <b>{d.day} {MOIS_C[d.month]}</b> · {esc(r['city'])} · "
+                          f"{esc(r['organiser'])} · {r['price']} €" + (f" · {st}" if st else ""))
+        h.append("<p>" + "<br>".join(lignes) + "</p>")
+    return "\n".join(h)
+
+
 def construire_email(data, nb_semaines, demo, test, now):
     """Même contenu, mais uniquement avec les balises acceptées par l'envoi d'e-mail."""
     today = now.date()
@@ -503,6 +547,7 @@ def construire_email(data, nb_semaines, demo, test, now):
                      + "<br>".join(rows) + "</p>")
 
     fin_vides()
+    h.append(rubriques_en_vente(data, today))
     ecarts = [m for m in stages if len(set(m["prix"].values())) > 1]
     if ecarts:
         h.append("<hr><h3>Écarts de prix entre sites</h3><p>Un même stage vendu à des prix différents selon le support.<br>")
@@ -512,7 +557,7 @@ def construire_email(data, nb_semaines, demo, test, now):
             f"(écart {max(m['prix'].values()) - min(m['prix'].values())} €)"
             for m in sorted(ecarts, key=lambda m: m["start"])) + "</p>")
     h.append(construire_analyse(charger(data), stages, today, fin, nb_semaines, tout))
-    h.append("<hr><p><i>Sources : stage-recuperation-points.com, sites d'Axéfor, de Points De Vue, d'Anper et d'Actiroute. "
+    h.append("<hr><p><i>Sources : stage-recuperation-points.com, stage4points.fr, sites d'Axéfor, de Points De Vue, d'Anper et d'Actiroute. "
              "Mobilité Club n'est pas encore suivi.</i></p>")
     return "\n".join(h)
 
