@@ -18,6 +18,7 @@ import sys
 import time
 import unicodedata
 from datetime import date, datetime, timedelta
+from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
 import requests
@@ -59,9 +60,9 @@ SOURCES = [
     {"id": "actiroute", "label": "Actiroute",
      "url": "https://www.actiroute.com/stage-permis-a-points-eure-27/", "parser": "actiroute",
      "agrement": "R1302700060", "browser": True, "detail_number": True},
-    # stage4points.fr (coopérative, stages Actiroute à ce jour) : même principe, copie de la liste d'abord.
+    # stage4points.fr : coopérative de centres (tous organisateurs). Liste nationale, on ne garde que le 27.
     {"id": "stage4points", "label": "stage4points.fr",
-     "url": "https://www.stage4points.fr/stage-recuperation-point.html", "snapshot_only": True},
+     "url": "https://www.stage4points.fr/stage-recuperation-point.html", "parser": "s4p", "vide_ok": True},
     # Second site de vente de Points De Vue : pour l'instant on garde seulement une copie de la page,
     # le temps d'écrire sa lecture (aucun historique, aucune notification).
     {"id": "4pointsdeplus", "label": "4pointsdeplus.fr", "url": "https://4pointsdeplus.fr/stages",
@@ -705,7 +706,55 @@ def parse_mobilite(content, src, agr):
     return list(out.values())
 
 
-PARSERS = {"srp": parse_srp, "pdv": parse_pdv, "anper": parse_anper, "actiroute": parse_actiroute,
+S4P_URL = re.compile(r"(?:^|/)stage-([a-z0-9\-]+?)-(\d{1,2})-([a-z]+)-(20\d\d),(\d+)\.html")
+S4P_PRIX = re.compile(r"(\d{2,3})(?:[.,]\d{2})?\s?(?:€|EUR)")
+S4P_MOIS = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre",
+            "octobre", "novembre", "decembre"]
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", norm(s)).strip("-")
+
+
+def parse_s4p(content, src, agr):
+    """stage4points.fr : la ville, la date et l'identifiant sont lus dans l'adresse de la fiche, le prix
+    et l'organisateur dans la carte du stage. Seules les villes de l'Eure (CITIES) sont gardées."""
+    soup = BeautifulSoup(content, "html.parser")
+    villes = {slug(c): c for c in CITIES}
+    out, lus = {}, 0
+    for a in soup.find_all("a", href=S4P_URL):
+        nom, jour_, mois, annee, sid = S4P_URL.search(a["href"]).groups()
+        lus += 1
+        city = villes.get(nom)
+        if not city or mois not in S4P_MOIS or "s4p:" + sid in out:
+            continue
+        carte, node = None, a
+        while node is not None and node.name not in ("body", "html", "[document]"):
+            if {S4P_URL.search(x["href"]).group(5) for x in [node, *node.find_all("a")]
+                    if x.name == "a" and S4P_URL.search(x.get("href", ""))} - {sid}:
+                break
+            txt = clean(node.get_text(" "))
+            if S4P_PRIX.search(txt):
+                carte = txt  # la plus grande zone qui ne concerne que ce stage
+            node = node.parent
+        if carte is None:
+            raise RuntimeError(f"prix illisible pour le stage de {city}")
+        start = date(int(annee), S4P_MOIS.index(mois) + 1, int(jour_))
+        n = norm(carte)
+        agrement = next((code for code, org in agr.items() if norm(org) in n), None)
+        mp = re.search(r"(\d+)\s+places?", n)
+        places = int(mp.group(1)) if mp else None
+        status = "complet" if re.search(r"\bcomplet\b", n) else "?"
+        url = urljoin(src["url"], a["href"])
+        out["s4p:" + sid] = make_rec(src, "s4p:" + sid, city, start, start + timedelta(days=1),
+                                     int(S4P_PRIX.search(carte).group(1)), status, places, agrement,
+                                     None, None, url, agr)
+    if not lus:
+        raise RuntimeError("aucun stage lu (structure de la page changée ?)")
+    return list(out.values())
+
+
+PARSERS = {"s4p": parse_s4p, "srp": parse_srp, "pdv": parse_pdv, "anper": parse_anper, "actiroute": parse_actiroute,
            "axefor": parse_axefor, "mobilite": parse_mobilite}
 
 
@@ -782,7 +831,7 @@ def should_notify(e):
 
 SITE = {"axefor": "axefor.fr", "srp-eure": "stage-recuperation-points.com", "pdv-louviers": "stage-pointsdevue.fr",
         "pdv-vernon": "stage-pointsdevue.fr", "anper": "permis-a-points-anper.com",
-        "actiroute": "actiroute.com"}
+        "actiroute": "actiroute.com", "stage4points": "stage4points.fr"}
 
 
 def message(e):
@@ -943,7 +992,8 @@ def main():
                 for r in recs:
                     r["organiser"] = agr.get(r["agrement"], r["organiser"])
             cur = {r["key"]: r for r in recs}
-            if not cur and not (src["parser"] == "pdv" and pdv_aucun_stage(content)):
+            vide_normal = src.get("vide_ok") or (src["parser"] == "pdv" and pdv_aucun_stage(content))
+            if not cur and not vide_normal:
                 raise RuntimeError("aucun stage lu (structure de la page changée ?)")
             if len(prev) >= 4 and len(cur) < 0.5 * len(prev):
                 raise RuntimeError(f"lecture suspecte : {len(cur)} stages au lieu de {len(prev)}")
