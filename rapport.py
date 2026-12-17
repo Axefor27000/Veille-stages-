@@ -44,7 +44,8 @@ EMOJIS = {
 }
 SOURCES = {"axefor": "axefor.fr", "srp-eure": "stage-recuperation-points.com", "pdv-louviers": "stage-pointsdevue.fr",
            "pdv-vernon": "stage-pointsdevue.fr", "anper": "permis-a-points-anper.com",
-           "actiroute": "actiroute.com", "mobilite": "mobiliteclub.fr", "stage4points": "stage4points.fr"}
+           "actiroute": "actiroute.com", "mobilite": "mobiliteclub.fr", "stage4points": "stage4points.fr",
+           "points-retour": "points-retour.fr"}
 STATUTS = {"dispo": "places disponibles", "dernieres": "dernières places", "complet": "complet",
            "clos": "inscriptions closes", "ouvert": "inscriptions ouvertes", "?": ""}
 
@@ -426,7 +427,7 @@ def rubriques_en_vente(data, today):
             return {}
     sources, passages = lire("state.json").get("sources", {}), lire("last_run.json")
     h = []
-    for sid in ("stage4points", "srp-eure"):
+    for sid in ("stage4points", "points-retour", "srp-eure"):
         h.append(f"<hr><h3>Stages à vendre sur {SOURCES[sid]} (Eure)</h3>")
         src = sources.get(sid, {})
         if not src.get("baseline"):
@@ -557,7 +558,7 @@ def construire_email(data, nb_semaines, demo, test, now):
             f"(écart {max(m['prix'].values()) - min(m['prix'].values())} €)"
             for m in sorted(ecarts, key=lambda m: m["start"])) + "</p>")
     h.append(construire_analyse(charger(data), stages, today, fin, nb_semaines, tout))
-    h.append("<hr><p><i>Sources : stage-recuperation-points.com, stage4points.fr, sites d'Axéfor, de Points De Vue, d'Anper et d'Actiroute. "
+    h.append("<hr><p><i>Sources : stage-recuperation-points.com, stage4points.fr, points-retour.fr, sites d'Axéfor, de Points De Vue, d'Anper et d'Actiroute. "
              "Mobilité Club n'est pas encore suivi.</i></p>")
     return "\n".join(h)
 

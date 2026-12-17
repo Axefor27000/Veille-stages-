@@ -63,6 +63,10 @@ SOURCES = [
     # stage4points.fr : coopérative de centres (tous organisateurs). Liste nationale, on ne garde que le 27.
     {"id": "stage4points", "label": "stage4points.fr",
      "url": "https://www.stage4points.fr/stage-recuperation-point.html", "parser": "s4p", "vide_ok": True},
+    # points-retour.fr : page du département ; vide à la mise en place (« Aucun stage disponible »).
+    {"id": "points-retour", "label": "points-retour.fr",
+     "url": "https://points-retour.fr/stage-recuperation-points/normandie/eure", "parser": "retour",
+     "vide_ok": True},
     # Second site de vente de Points De Vue : pour l'instant on garde seulement une copie de la page,
     # le temps d'écrire sa lecture (aucun historique, aucune notification).
     {"id": "4pointsdeplus", "label": "4pointsdeplus.fr", "url": "https://4pointsdeplus.fr/stages",
@@ -776,7 +780,50 @@ def parse_s4p(content, src, agr):
     return list(out.values())
 
 
-PARSERS = {"s4p": parse_s4p, "srp": parse_srp, "pdv": parse_pdv, "anper": parse_anper, "actiroute": parse_actiroute,
+def parse_retour(content, src, agr):
+    """points-retour.fr : une carte par stage, avec un lien /stage/<identifiant>. On garde les stages
+    dont le code postal est dans l'Eure (ou, sans code postal, dont la ville est connue)."""
+    soup = BeautifulSoup(content, "html.parser")
+    pat = re.compile(r"(?:^|/)stage/([0-9a-f]{8}-[0-9a-f-]{27})")
+    out, ids = {}, set()
+    for a in soup.find_all("a", href=pat):
+        sid = pat.search(a["href"]).group(1)
+        ids.add(sid)
+        if "points-retour:" + sid in out:
+            continue
+        carte, node = None, a
+        while node is not None and node.name not in ("body", "html", "[document]"):
+            liens = [node] if node.name == "a" else node.find_all("a", href=pat)
+            if {pat.search(x["href"]).group(1) for x in liens if pat.search(x.get("href", ""))} - {sid}:
+                break
+            txt = clean(node.get_text(" "))
+            if PRICE.search(txt):
+                carte = txt
+            node = node.parent
+        jours = re.findall(r"\b(\d{2})/(\d{2})/(20\d\d)\b", carte or "")
+        if not jours:
+            raise RuntimeError("carte de stage illisible (structure de la page changée ?)")
+        cp = re.search(r"\((\d{5})\)", carte)
+        city = find_city(carte)
+        if cp:
+            if not cp.group(1).startswith("27"):
+                continue
+            if city == "?":
+                avant = re.search(r"([A-ZÉÈ][\w'\- ]{1,40}?)\s*\(" + cp.group(1), carte)
+                city = avant.group(1).strip() if avant else cp.group(1)
+        elif city == "?":
+            continue
+        start, end = (date(int(y), int(m), int(d)) for d, m, y in (jours[0], jours[-1]))
+        out["points-retour:" + sid] = make_rec(
+            src, "points-retour:" + sid, city, start, end, int(PRICE.search(carte).group(1)), "?", None,
+            None, None, None, urljoin(src["url"], a["href"]), agr)
+        out["points-retour:" + sid]["organiser"] = "Organisateur non indiqué"
+    if not ids and "aucun stage disponible" not in norm(soup.get_text(" ")):
+        raise RuntimeError("aucun stage lu (structure de la page changée ?)")
+    return list(out.values())
+
+
+PARSERS = {"retour": parse_retour, "s4p": parse_s4p, "srp": parse_srp, "pdv": parse_pdv, "anper": parse_anper, "actiroute": parse_actiroute,
            "axefor": parse_axefor, "mobilite": parse_mobilite}
 
 
@@ -853,7 +900,8 @@ def should_notify(e):
 
 SITE = {"axefor": "axefor.fr", "srp-eure": "stage-recuperation-points.com", "pdv-louviers": "stage-pointsdevue.fr",
         "pdv-vernon": "stage-pointsdevue.fr", "anper": "permis-a-points-anper.com",
-        "actiroute": "actiroute.com", "stage4points": "stage4points.fr"}
+        "actiroute": "actiroute.com", "stage4points": "stage4points.fr",
+        "points-retour": "points-retour.fr"}
 
 
 def message(e):
