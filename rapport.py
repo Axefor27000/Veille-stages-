@@ -135,6 +135,9 @@ def evenements(data, depuis):
 
 
 def phrase_evenement(e):
+    if e["type"] == "LIEU":
+        return "Nouveau lieu dans l'Eure", (f"{e['organiser']} propose désormais {e['city']} "
+                                            f"(menu des lieux de {SOURCES.get(e['source'], e['source'])})")
     d = ""
     if e["start"]:
         s = date.fromisoformat(e["start"])

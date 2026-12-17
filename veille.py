@@ -59,6 +59,10 @@ SOURCES = [
     {"id": "actiroute", "label": "Actiroute",
      "url": "https://www.actiroute.com/stage-permis-a-points-eure-27/", "parser": "actiroute",
      "agrement": "R1302700060", "browser": True, "detail_number": True},
+    # Second site de vente de Points De Vue : pour l'instant on garde seulement une copie de la page,
+    # le temps d'écrire sa lecture (aucun historique, aucune notification).
+    {"id": "4pointsdeplus", "label": "4pointsdeplus.fr", "url": "https://4pointsdeplus.fr/stages",
+     "snapshot_only": True},
     # Mobilité Club : agrégateur lu comme un visiteur normal (vrai navigateur, robots.txt respecté).
     # « calibration » : on enregistre la page et ce qui est compris, sans toucher à l'historique ni
     # notifier, tant que la lecture n'a pas été vérifiée sur la vraie page.
@@ -406,9 +410,61 @@ def parse_srp(content, src, agr):
     return list(out.values())
 
 
+def pdv_aucun_stage(content):
+    """Vrai si la page Points De Vue dit elle-même qu'il n'y a aucun stage."""
+    return "there are no events found" in norm(BeautifulSoup(content, "html.parser").get_text(" "))
+
+
+def parse_pdv_lieux(content):
+    """Lieux proposés dans le menu « Sélectionner un lieu de stage » de Points De Vue."""
+    menu = BeautifulSoup(content, "html.parser").find("select", attrs={"name": "location_id"})
+    if menu is None:
+        return []
+    return [clean(o.get_text()) for o in menu.find_all("option") if o.get("value") not in (None, "", "0")]
+
+
+def commune_du_27(nom):
+    """True / False selon que le lieu est une commune de l'Eure ; None si l'annuaire ne répond pas."""
+    def cle(s):
+        return re.sub(r"[^a-z0-9]+", " ", norm(s)).strip()
+    try:
+        r = requests.get("https://geo.api.gouv.fr/communes",
+                         params={"nom": nom, "codeDepartement": "27", "fields": "nom"}, timeout=15)
+        r.raise_for_status()
+        return any(cle(c["nom"]) == cle(nom) for c in r.json())
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def suivre_lieux(now, content, src, meta):
+    """Compare le menu des lieux au passage précédent. Renvoie un événement LIEU pour chaque lieu qui
+    apparaît (ou réapparaît) et se trouve dans l'Eure."""
+    lieux = parse_pdv_lieux(content)
+    if not lieux:
+        return []
+    connus = meta.get("pdv_lieux")
+    retenus, ev = [], []
+    for nom in lieux:
+        if connus is None or nom in connus:
+            retenus.append(nom)
+            continue
+        dans_27 = commune_du_27(nom)
+        if dans_27 is None:
+            continue  # non mémorisé : on revérifiera au prochain passage
+        retenus.append(nom)
+        if dans_27:
+            rec = {"source": src["id"], "key": "lieu:" + nom, "organiser": "Points De Vue", "city": nom,
+                   "start": None, "end": None, "own": False, "number": None}
+            ev.append(event(now, "LIEU", rec))
+    meta["pdv_lieux"] = sorted(retenus)
+    return ev
+
+
 def parse_pdv(content, src, agr):
     soup = BeautifulSoup(content, "html.parser")
     out = {}
+    if pdv_aucun_stage(content):
+        return []  # le site indique qu'il n'y a aucun stage : ce n'est pas une erreur
     for tr in soup.find_all("tr"):
         txt = clean(tr.get_text(" "))
         if "€" not in txt:
@@ -731,6 +787,8 @@ def message(e):
     who = f"{e['organiser']} {e['city']} (sur {SITE.get(e['source'], e['source'])}{num})"
     d = fmt_range(e["start"] or None, e["end"] or None)
     t = e["type"]
+    if t == "LIEU":
+        return f"Nouveau lieu dans l'Eure : {e['organiser']} propose désormais {e['city']}", 4
     if t == "NOUVEAU":
         return f"Nouveau stage : {who}, {d}, {e['price_new']} €", 3
     if t == "PRIX":
@@ -837,9 +895,21 @@ def main():
     all_events, notifs, baselines = [], [], []
     stats = load_json(os.path.join(DATA, "last_run.json"), {})
     learn_budget = 3
+    lieux_lus = False
 
     for src in SOURCES:
         if bool(src.get("browser")) != (MODE == "browser"):
+            continue
+        if src.get("snapshot_only"):
+            snap = os.path.join(DATA, "snapshots", f"{src['id']}.html")
+            if not os.path.exists(snap):
+                try:
+                    content = fetch(src["url"])
+                    os.makedirs(os.path.dirname(snap), exist_ok=True)
+                    with open(snap, "wb") as f:
+                        f.write(content)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[{src['id']}] copie impossible : {e}")
             continue
         s = state["sources"].setdefault(src["id"], {"stages": {}, "fail": 0, "alerted": False,
                                                     "baseline": False})
@@ -853,6 +923,11 @@ def main():
                 content = fetch_browser(src["url"])
             else:
                 content = fetch(src["url"])
+            if src["parser"] == "pdv" and not lieux_lus and parse_pdv_lieux(content):
+                lieux_lus = True
+                for e in suivre_lieux(now, content, src, state["_meta"]):
+                    all_events.append(e)
+                    notifs.append(("Veille stages", *message(e)))
             recs = PARSERS[src["parser"]](content, src, agr)
             if src["parser"] == "srp":
                 for r in recs:
@@ -865,7 +940,7 @@ def main():
                 for r in recs:
                     r["organiser"] = agr.get(r["agrement"], r["organiser"])
             cur = {r["key"]: r for r in recs}
-            if not cur:
+            if not cur and not (src["parser"] == "pdv" and pdv_aucun_stage(content)):
                 raise RuntimeError("aucun stage lu (structure de la page changée ?)")
             if len(prev) >= 4 and len(cur) < 0.5 * len(prev):
                 raise RuntimeError(f"lecture suspecte : {len(cur)} stages au lieu de {len(prev)}")
@@ -877,7 +952,7 @@ def main():
         n_ok = len(prev) if err else len(cur)
         stats[src["id"]] = {"ok": err is None, "error": err, "count": n_ok}
         if err is None:
-            sample = next(iter(cur.values()))
+            sample = next(iter(cur.values()), None)
             stats[src["id"]]["parse_quality"] = {
                 "n": len(cur), "price": sum(1 for r in cur.values() if r["price"]),
                 "start": sum(1 for r in cur.values() if r["start"]),
